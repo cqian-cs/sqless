@@ -178,7 +178,6 @@ async def run_server(
             if route and getattr(route, "handler", None) == handle_static:
                 return await handler(request)
             auth_header = request.headers.get('Authorization')
-            print(f"auth_header={request.headers.get('Authorization')}")
             if auth_header in allowed_auth_header:
                 request['admin']=True
                 return await handler(request)
