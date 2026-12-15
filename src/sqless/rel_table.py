@@ -1,6 +1,8 @@
 from typing import List, Literal
 import orjson,pickle
 from .database import parse_where, valid_identifier, retry_on_db_lock
+BATCH_SIZE_WRITE = 100_000
+BATCH_SIZE_READ = 1000
 
 type_map = {
     str: 'TEXT',
@@ -195,6 +197,8 @@ class RelTable:
         return None
 
     def get_items(self, keys):
+        if len(keys) > BATCH_SIZE_READ:
+            return self._get_items_tempjoin(keys)
         items = {k: None for k in keys}
         if not keys:
             return items
@@ -211,7 +215,22 @@ class RelTable:
         except Exception as e:
             print(f"DB_ERROR|{e}({sql}){values}")
         return items
-
+    @retry_on_db_lock(max_retries=6, base_delay=0.05)
+    def _get_items_tempjoin(self,keys):
+        cursor = self.db.conn.cursor()
+        items = {k: None for k in keys}
+        cursor.execute("CREATE TEMP TABLE tmp_get_item_keys(key TEXT PRIMARY KEY)")
+        for i in range(0, len(keys), BATCH_SIZE_WRITE):
+            batch_keys = keys[i:i+BATCH_SIZE_WRITE]
+            cursor.executemany("INSERT INTO tmp_get_item_keys(key) VALUES (?)", [(k,) for k in batch_keys])
+        sql = f"SELECT * FROM {self.name} t JOIN tmp_get_item_keys k ON t.key = k.key"
+        cursor.execute(sql)
+        columns = [desc[0] for desc in cursor.description]
+        for row in cursor:
+            item = {k: decode(v) for k, v in zip(columns, row)}
+            items[item['key']] = item
+        cursor.execute("DROP TABLE tmp_get_item_keys")
+        return items
     def get(self, key, default=None):
         ret = self.get_item(key)
         return ret if ret is not None else default
